@@ -18,7 +18,7 @@ The contract applies Solidity security best practices, including:
 - Modifiers for validation
 - Safe ETH transfers
 
-## 🏗️ Contract Architecture
+## Contract Architecture
 
 ### Immutable Variables
 - `WITHDRAWAL_LIMIT`: Maximum withdrawal amount per transaction
