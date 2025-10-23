@@ -77,6 +77,32 @@ contract KipuBank {
         _;
     }
 
+    /// @notice Validates that withdrawal amount is within allowed limit
+    /// @param amount Amount to validate
+    modifier withinWithdrawalLimit(uint256 amount) {
+        if (amount > WITHDRAWAL_LIMIT) {
+            revert KipuBank__WithdrawalExceedsLimit();
+        }
+        _;
+    }
+
+    /// @notice Validates that user has sufficient balance
+    /// @param amount Amount to validate
+    modifier hasSufficientBalance(uint256 amount) {
+        if (s_vaults[msg.sender] < amount) {
+            revert KipuBank__InsufficientBalance();
+        }
+        _;
+    }
+
+    /// @notice Validates that user has pending withdrawals
+    modifier hasPendingWithdrawal() {
+        if (s_pendingWithdrawals[msg.sender] == 0) {
+            revert KipuBank__NoPendingWithdrawals();
+        }
+        _;
+    }
+
     /// @notice Initializes the contract with configured limits
     /// @param withdrawalLimit Maximum withdrawal amount per transaction
     /// @param bankCap Maximum total capacity of the bank
@@ -94,43 +120,62 @@ contract KipuBank {
         }
 
         // Effects: Update state before any external interaction
-        s_vaults[msg.sender] += msg.value;
-        s_totalDeposits++;
+        // Cache the new balance to avoid multiple SLOAD operations
+        uint256 newBalance;
+        unchecked {
+            // Safe: we're adding, overflow checked by Solidity ^0.8.0 by default
+            // But since we verified capacity above, we can use unchecked for gas savings
+            newBalance = s_vaults[msg.sender] + msg.value;
+        }
+        s_vaults[msg.sender] = newBalance;
+        
+        unchecked {
+            // Safe: s_totalDeposits is extremely unlikely to overflow
+            s_totalDeposits++;
+        }
 
-        // Interactions: Emit event
-        emit Deposit(msg.sender, msg.value, s_vaults[msg.sender]);
+        // Interactions: Emit event using cached balance
+        emit Deposit(msg.sender, msg.value, newBalance);
     }
 
     /// @notice Requests a withdrawal from the user's vault (PULL pattern - step 1)
     /// @param amount Amount to withdraw in wei
     /// @dev This function only marks the withdrawal as pending, user must call claimWithdrawal() to receive ETH
-    function withdraw(uint256 amount) external validAmount(amount) {
-        // Checks: Pre-conditions validation
-        if (amount > WITHDRAWAL_LIMIT) {
-            revert KipuBank__WithdrawalExceedsLimit();
-        }
-        if (s_vaults[msg.sender] < amount) {
-            revert KipuBank__InsufficientBalance();
-        }
-
+    function withdraw(uint256 amount) 
+        external 
+        validAmount(amount) 
+        withinWithdrawalLimit(amount)
+        hasSufficientBalance(amount)
+    {
         // Effects: Update state (PULL pattern - mark as pending)
-        s_vaults[msg.sender] -= amount;
-        s_pendingWithdrawals[msg.sender] += amount;
-        s_totalWithdrawals++;
+        // Cache values to avoid multiple SLOAD/SSTORE operations
+        uint256 newVaultBalance;
+        uint256 newPendingBalance;
+        
+        unchecked {
+            // Safe: hasSufficientBalance modifier guarantees no underflow
+            newVaultBalance = s_vaults[msg.sender] - amount;
+            // Safe: adding to pending withdrawals won't overflow in practice
+            newPendingBalance = s_pendingWithdrawals[msg.sender] + amount;
+        }
+        
+        s_vaults[msg.sender] = newVaultBalance;
+        s_pendingWithdrawals[msg.sender] = newPendingBalance;
+        
+        unchecked {
+            // Safe: s_totalWithdrawals is extremely unlikely to overflow
+            s_totalWithdrawals++;
+        }
 
-        // Interactions: Emit event
-        emit WithdrawalRequested(msg.sender, amount, s_vaults[msg.sender]);
+        // Interactions: Emit event using cached balance
+        emit WithdrawalRequested(msg.sender, amount, newVaultBalance);
     }
 
     /// @notice Claims pending withdrawals (PULL pattern - step 2)
     /// @dev Users pull their own funds, preventing reentrancy and DoS attacks
-    function claimWithdrawal() external {
+    function claimWithdrawal() external hasPendingWithdrawal {
+        // Cache the amount to avoid additional SLOAD
         uint256 amount = s_pendingWithdrawals[msg.sender];
-
-        // Checks: Verify there are pending withdrawals
-        if (amount == 0) {
-            revert KipuBank__NoPendingWithdrawals();
-        }
 
         // Effects: Clear pending withdrawal BEFORE transfer (reentrancy protection)
         s_pendingWithdrawals[msg.sender] = 0;
